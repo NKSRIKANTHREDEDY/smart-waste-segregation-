@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Waste Classifier</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <style>
+        .wet-waste { color: #4ade80; } /* Green */
+        .dry-waste { color: #60a5fa; } /* Blue */
+        .e-waste { color: #f59e0b; } /* Amber */
+        .hazard-waste { color: #ef4444; } /* Red for Hazard */
+        .mixed-waste { color: #d946ef; } /* Purple */
+        .unknown-waste { color: #9ca3af; } /* Gray */
+    </style>
+</head>
+
+<body class="bg-gray-900 text-white font-sans flex items-center justify-center min-h-screen">
+
+    <div class="container mx-auto p-6 max-w-2xl text-center">
+
+        <h1 class="text-4xl font-bold mb-4">Waste Classifier</h1>
+        <p class="text-gray-400 mb-6">Show the item clearly in front of the camera.</p>
+
+        <div class="bg-gray-800 rounded-lg shadow-xl overflow-hidden mb-6 relative min-h-[320px] flex items-center justify-center">
+            <!-- Video Element -->
+            <video id="webcam" autoplay playsinline class="w-full h-auto object-cover" style="display: none; transform: scaleX(-1);"></video>
+            
+            <!-- Snapshot Canvas -->
+            <canvas id="snapshot" class="w-full h-auto object-cover" style="display: none; transform: scaleX(-1);"></canvas>
+
+            <!-- Placeholder -->
+            <div id="placeholder" class="text-gray-500 flex flex-col items-center">
+                 <svg xmlns="http://www.w3.org/2000/svg" class="h-16 w-16 mb-4 opacity-50" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
+                 </svg>
+                 <span>Camera is off</span>
+            </div>
+        </div>
+
+        <div class="flex justify-center gap-4 mb-6">
+            <button id="startButton"
+                    class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-6 rounded-lg transition-colors">
+                Start Camera
+            </button>
+
+            <button id="classifyButton"
+                    class="bg-gray-600 text-white font-bold py-3 px-6 rounded-lg cursor-not-allowed transition-colors"
+                    disabled>
+                Capture & Classify
+            </button>
+        </div>
+
+        <div class="bg-gray-800 rounded-lg p-8 min-h-[160px] flex flex-col items-center justify-center shadow-xl mb-4 transition-all">
+            
+            <!-- 1. Category (BIG & Highlighted) -->
+            <h2 id="categoryText" class="text-5xl font-black mb-2 hidden uppercase tracking-wider text-center break-words w-full">
+                <!-- Category injected here -->
+            </h2>
+
+            <!-- 2. Material Name (Standard Text) -->
+            <h3 id="result" class="text-2xl text-gray-500 font-bold transition-all">
+                Point camera at an item...
+            </h3>
+            
+            <!-- 3. Advice Text -->
+            <div id="adviceContainer" class="hidden opacity-0 transition-opacity duration-500 mt-4 border-t border-gray-700 pt-4 w-full">
+                <p class="text-gray-400 text-sm uppercase font-bold mb-1">Advice</p>
+                <p id="advice" class="text-gray-200 text-lg font-medium">
+                    <!-- Advice injected here -->
+                </p>
+            </div>
+
+            <!-- Loading Spinner -->
+            <div id="loading" class="hidden flex-col items-center mt-2">
+                <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-white mb-2"></div>
+                <p class="text-gray-400">Focusing on main object...</p>
+            </div>
+        </div>
+    </div>
+
+
+<script>
+// --- Configuration ---
+// The environment will automatically inject the key here at runtime.
+const apiKey = ""; // add your api key here  
+
+const video = document.getElementById('webcam');
+const placeholder = document.getElementById('placeholder');
+const startButton = document.getElementById('startButton');
+const classifyButton = document.getElementById('classifyButton');
+const resultText = document.getElementById('result');
+const categoryText = document.getElementById('categoryText');
+const adviceText = document.getElementById('advice');
+const adviceContainer = document.getElementById('adviceContainer');
+const loadingDiv = document.getElementById('loading');
+const canvas = document.getElementById('snapshot');
+const context = canvas.getContext('2d');
+
+let isCameraOn = false;
+
+/**
+ * Robust API Call with Exponential Backoff
+ */
+async function callGeminiVisionAPI(base64ImageData) {
+    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+    
+    // Updated prompt including Hazardous Waste
+    const prompt = `Analyze the image and identify the SINGLE main object presented in the center of the frame. Ignore background clutter.
+
+    1. Identify the specific material/object name.
+    2. Classify it into exactly one of these categories: 
+       - "Wet Waste" (Organic, biodegradable, food scraps)
+       - "Dry Waste" (Recyclable paper, plastic, glass, metal)
+       - "E-Waste" (Electronic components, wires, gadgets)
+       - "Hazardous Waste" (Chemicals, paints, batteries, bulbs, medical waste, sharp objects)
+       - "Mixed Waste" (Composite items inseparable by user, e.g., crisp packets, coated paper)
+       - "Unknown"
+    3. Provide a short, actionable piece of advice for disposal.
+    
+    Return a valid JSON object with this structure:
+    {
+        "material": "Material Name",
+        "category": "Category Name",
+        "advice": "Your advice here"
+    }`;
+
+    const payload = {
+        contents: [{
+            role: "user",
+            parts: [
+                { text: prompt },
+                {
+                    inlineData: {
+                        mimeType: "image/png",
+                        data: base64ImageData
+                    }
+                }
+            ]
+        }],
+        generationConfig: {
+            responseMimeType: "application/json"
+        }
+    };
+
+    const delays = [1000, 2000, 4000, 8000, 16000];
+    
+    for (let attempt = 0; attempt <= 5; attempt++) {
+        try {
+            const response = await fetch(apiUrl, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+            });
+
+            if (!response.ok) {
+                throw new Error(`API Error: ${response.status}`);
+            }
+
+            const data = await response.json();
+            
+            const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+            if (!rawText) throw new Error("No content generated");
+
+            const parsedResult = JSON.parse(rawText);
+            
+            // Normalize category for styling
+            const categoryLower = parsedResult.category.toLowerCase();
+            let styleClass = "unknown-waste";
+            
+            if (categoryLower.includes("wet")) styleClass = "wet-waste";
+            else if (categoryLower.includes("dry")) styleClass = "dry-waste";
+            else if (categoryLower.includes("e-waste") || categoryLower.includes("e waste")) styleClass = "e-waste";
+            else if (categoryLower.includes("hazard")) styleClass = "hazard-waste"; // Logic for Hazardous Waste
+            else if (categoryLower.includes("mixed")) styleClass = "mixed-waste";
+
+            return { 
+                material: parsedResult.material,
+                category: parsedResult.category, 
+                advice: parsedResult.advice,
+                class: styleClass 
+            };
+
+        } catch (error) {
+            if (attempt === 5) {
+                console.error("Final API attempt failed:", error);
+                return { 
+                    material: "Error",
+                    category: "Unknown", 
+                    advice: "Could not classify image. Please try again.",
+                    class: "unknown-waste" 
+                };
+            }
+            await new Promise(resolve => setTimeout(resolve, delays[attempt]));
+        }
+    }
+}
+
+// --- Camera Logic ---
+
+async function startCamera() {
+    try {
+        const stream = await navigator.mediaDevices.getUserMedia({ 
+            video: { facingMode: "environment" } 
+        });
+
+        video.srcObject = stream;
+        
+        video.onloadedmetadata = () => {
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+        };
+
+        video.style.display = "block";
+        placeholder.style.display = "none";
+        canvas.style.display = "none";
+
+        classifyButton.disabled = false;
+        classifyButton.classList.remove("cursor-not-allowed", "bg-gray-600");
+        classifyButton.classList.add("bg-green-600", "hover:bg-green-700");
+
+        startButton.textContent = "Stop Camera";
+        startButton.classList.remove("bg-blue-600", "hover:bg-blue-700");
+        startButton.classList.add("bg-red-500", "hover:bg-red-600");
+        
+        isCameraOn = true;
+
+    } catch (err) {
+        alert("Could not access the camera. Please ensure you have given permission.");
+        console.error(err);
+    }
+}
+
+function stopCamera() {
+    const stream = video.srcObject;
+    if (stream) {
+        stream.getTracks().forEach(track => track.stop());
+    }
+
+    video.srcObject = null;
+    video.style.display = "none";
+    canvas.style.display = "none";
+    placeholder.style.display = "flex";
+
+    startButton.textContent = "Start Camera";
+    startButton.classList.add("bg-blue-600", "hover:bg-blue-700");
+    startButton.classList.remove("bg-red-500", "hover:bg-red-600");
+
+    classifyButton.disabled = true;
+    classifyButton.classList.add("cursor-not-allowed", "bg-gray-600");
+    classifyButton.classList.remove("bg-green-600", "hover:bg-green-700", "bg-red-600", "hover:bg-red-700");
+    classifyButton.textContent = "Capture & Classify";
+
+    // Reset Result UI
+    resultText.textContent = "Point camera at an item...";
+    resultText.className = "text-2xl font-bold text-gray-500";
+    
+    categoryText.style.display = "none";
+    adviceContainer.style.display = "none";
+    adviceContainer.classList.add("opacity-0");
+    
+    loadingDiv.style.display = "none";
+    resultText.style.display = "block";
+
+    isCameraOn = false;
+}
+
+// --- Main Interaction ---
+
+classifyButton.addEventListener("click", async () => {
+    if (!isCameraOn) return;
+
+    // STATE 1: Camera is Active -> Capture & Classify
+    if (video.style.display !== "none") {
+        
+        // 1. Freeze Frame
+        video.style.display = "none";
+        canvas.style.display = "block";
+        
+        context.save();
+        context.scale(-1, 1); 
+        context.drawImage(video, -canvas.width, 0, canvas.width, canvas.height);
+        context.restore();
+
+        // 2. Show Loading UI
+        loadingDiv.style.display = "flex";
+        loadingDiv.classList.remove("hidden");
+        
+        resultText.style.display = "none";
+        categoryText.style.display = "none";
+        adviceContainer.style.display = "none";
+        
+        classifyButton.disabled = true;
+        classifyButton.classList.add("opacity-50", "cursor-wait");
+
+        // 3. Prepare Data
+        const base64 = canvas.toDataURL("image/png").split(",")[1];
+
+        // 4. Call AI
+        const waste = await callGeminiVisionAPI(base64);
+
+        // 5. Update UI with Result
+        
+        // A. Category (BIG & Highlighted)
+        categoryText.textContent = waste.category;
+        // Make font slightly smaller if text is very long
+        const fontSize = waste.category.length > 12 ? 'text-4xl' : 'text-5xl';
+        categoryText.className = `${fontSize} font-black mb-2 uppercase tracking-wider ${waste.class}`;
+        categoryText.style.display = "block";
+
+        // B. Material Name (Smaller, below category)
+        resultText.textContent = waste.material;
+        resultText.className = `text-2xl font-semibold text-white`;
+        resultText.style.display = "block";
+        
+        // C. Advice
+        adviceText.textContent = waste.advice;
+        adviceContainer.style.display = "block";
+        
+        // Trigger reflow for fade-in animation
+        void adviceContainer.offsetWidth; 
+        adviceContainer.classList.remove("opacity-0");
+
+        loadingDiv.style.display = "none";
+
+        // 6. Change Button to "Reset" state
+        classifyButton.disabled = false;
+        classifyButton.classList.remove("opacity-50", "cursor-wait", "bg-green-600", "hover:bg-green-700");
+        classifyButton.classList.add("bg-red-600", "hover:bg-red-700");
+        classifyButton.textContent = "Clear & Retry";
+    } 
+    // STATE 2: Showing Result -> Reset to Camera
+    else {
+        canvas.style.display = "none";
+        video.style.display = "block";
+
+        resultText.textContent = "Point camera at an item...";
+        resultText.className = "text-2xl font-bold text-gray-500";
+        
+        categoryText.style.display = "none";
+        adviceContainer.classList.add("opacity-0");
+        adviceContainer.style.display = "none";
+
+        classifyButton.textContent = "Capture & Classify";
+        classifyButton.classList.remove("bg-red-600", "hover:bg-red-700");
+        classifyButton.classList.add("bg-green-600", "hover:bg-green-700");
+    }
+});
+
+startButton.addEventListener("click", () => {
+    if (isCameraOn) {
+        stopCamera();
+    } else {
+        startCamera();
+    }
+});
+
+</script>
+</body>
+</html>
